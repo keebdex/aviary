@@ -8,7 +8,7 @@ bird:
 | `lorikeet`  | Adds reference color palettes (RAL) to Keebdex | Ready   |
 | `bowerbird` | Syncs artisan catalogs from makers and Docs    | Ready   |
 | `pelican`   | Keeps Keebdex's images on Cloudflare and in R2 | Ready   |
-| `magpie`    | Crawls forum interest checks and group buys    | Porting |
+| `magpie`    | Crawls forum keysets and vendor store listings | Porting |
 
 `bowerbird` and `pelican` took over the artisan sync and the image jobs from
 [catalog-sync](https://github.com/keebdex/catalog-sync), now archived; `magpie`
@@ -150,6 +150,10 @@ uv run --env-file .env magpie promote --dry-run
 uv run magpie topic 127176
 ```
 
+```bash
+uv run --env-file .env magpie store novelkeys --dry-run
+```
+
 - `crawl` is one run (`ingest.crawl_runs`; one at a time). It lists both
   boards (`--board` for one) down to the newest last post the previous
   succeeded run saw, up to 5 pages each (`--max-pages`; run once with a large
@@ -168,12 +172,23 @@ uv run magpie topic 127176
   of a keyset Keebdex has (its URL, or the same profile and slug) gets that
   keyset as its `match_key` and waits for staff, as do incomplete and older
   ones; a different status is reported, never written.
+- `store novelkeys` reads every keycap set [NovelKeys](https://novelkeys.com)
+  lists (its `products.json`) into `ingest.threads`, one row per product, and
+  adds a keyset candidate for staff to approve in Keebdex's Discovered tab:
+  profile and name from the title, one kit per variant with its price, and
+  images as their original files (Shopify's `_3000x` and `?v=` dropped) once
+  each is checked to load. Restocks change nothing; a product of a keyset
+  Keebdex has is proposed as an edit only when put on sale in the last 90 days
+  (`--max-age-days`). It replaces catalog-sync's vendor scraper and never
+  writes to the catalog itself. Needs migration
+  `20261206000000_ingest_vendor_sources.sql`.
 - `topic` prints one topic as JSON and needs no database.
 - Needs the `ingest` schema (migration `20261119000000_ingest_schema.sql` in
   Keebdex's supabase repository), with `ingest` added to the Data API's exposed
   schemas. Promoted keysets show in Keebdex's history under the
   `magpie.geekhack` revision source.
-- `.github/workflows/magpie.yml` runs the crawl, the promotion, or both from
+- `.github/workflows/magpie.yml` runs the crawl, NovelKeys, the promotion, or
+  all three from
   the Actions tab, as a dry run unless the box is unticked. Its schedule is off
   until the schema is applied and a dry run has been checked.
 

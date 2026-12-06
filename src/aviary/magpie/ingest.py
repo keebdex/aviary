@@ -256,10 +256,78 @@ def stored_bodies(client: Client, ids: list[int]) -> dict[int, str]:
 
 
 def fetch_waiting(client: Client) -> list[Row]:
-    """Keyset candidates waiting for triage, with their thread."""
+    """Keyset candidates of Geekhack threads waiting for triage, with their
+    thread. Store products' candidates wait for staff only."""
     return fetch_all(
         schema(client),
         CANDIDATES,
-        "id,payload,match_key,thread:threads(external_id,posted_at,ignored_at,gone_at)",
-        lambda query: query.eq("state", "new").eq("module", MODULE),
+        "id,payload,match_key,"
+        "thread:threads!inner(external_id,posted_at,ignored_at,gone_at)",
+        lambda query: (
+            query.eq("state", "new").eq("module", MODULE).eq("thread.source", FORUM)
+        ),
     )
+
+
+# Vendor store products (`magpie store`)
+
+
+def fetch_store_threads(client: Client, source: str) -> dict[str, Row]:
+    """Every stored product of a store by external id (the product id)."""
+    rows = fetch_all(
+        schema(client),
+        THREADS,
+        "id,external_id,content_hash,gone_at,ignored_at",
+        lambda query: query.eq("source", source),
+    )
+    return {row["external_id"]: row for row in rows}
+
+
+def fetch_extractions(client: Client, source: str) -> set[tuple[int, str, str]]:
+    """(thread id, extractor version, content hash) of every candidate of a
+    store's products, whatever its state: an extraction already made is
+    not made again."""
+    rows = fetch_all(
+        schema(client),
+        CANDIDATES,
+        "thread_id,extractor_version,content_hash,thread:threads!inner(source)",
+        lambda query: query.eq("module", MODULE).eq("thread.source", source),
+    )
+    return {
+        (row["thread_id"], row["extractor_version"], row["content_hash"])
+        for row in rows
+    }
+
+
+def upsert_thread(client: Client, row: Row, dry_run: bool) -> int | None:
+    """Insert or update a product's thread by (source, external_id); its id,
+    None in a dry run."""
+    if dry_run:
+        shown = {k: v for k, v in row.items() if k != "raw_body"}
+        log.info("[DRY RUN] Would save thread %s: %s", row["external_id"], dump(shown))
+        return None
+    saved = (
+        schema(client)
+        .table(THREADS)
+        .upsert(row, on_conflict=THREAD_KEY, default_to_null=False)
+        .execute()
+        .data
+    )
+    return saved[0]["id"]
+
+
+def mark_gone(client: Client, rows: list[Row], when: datetime, dry_run: bool) -> None:
+    """Mark threads gone (a product the store no longer lists)."""
+    if not rows:
+        return
+    if dry_run:
+        log.info(
+            "[DRY RUN] Would mark %d threads gone: %s",
+            len(rows),
+            dump([r["external_id"] for r in rows]),
+        )
+        return
+    for batch in batched([r["id"] for r in rows], UPSERT_CHUNK_SIZE, strict=False):
+        schema(client).table(THREADS).update(
+            {"gone_at": when.isoformat(), "next_fetch_at": None}
+        ).in_("id", list(batch)).execute()

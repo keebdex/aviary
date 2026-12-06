@@ -67,9 +67,12 @@ separate repository).
   keyset candidate, `EXTRACTOR_VERSION`), `plan.py` (listings, fetch schedule,
   promotions, pure), `ingest.py` (reads and writes of the `ingest` tables),
   `keebdex.py` (keyset and profile reads, the promotion writes), one module
-  per command (`crawl.py`, `promote.py`, `reextract.py`) with `summary.py`
-  for what their job summaries share, and `__main__.py` the `magpie` command
-  line (arguments, `topic`). See "Forum crawl".
+  per command (`crawl.py`, `promote.py`, `reextract.py`, `store.py`) with
+  `summary.py` for what their job summaries share, and `__main__.py` the
+  `magpie` command line (arguments, `topic`). Vendor stores: `shopify.py`
+  (`STORES`, `products.json`, `original_image_url`), `vendor.py` (product to
+  keyset candidate, kits from variants, `ProductIndex`), `store.py` (`magpie
+  store`, `ImageChecker`). See "Forum crawl" and "Vendor stores".
 
 ## Commands
 
@@ -86,7 +89,8 @@ separate repository).
 - `uv run --env-file .env magpie crawl [--board B] [--max-pages N]
   [--fetch-limit N] [--dry-run]`, `magpie promote [--limit N]
   [--max-age-days N] [--dry-run]`, `magpie reextract [--limit N]
-  [--dry-run]`; `uv run magpie topic <id|url>` (no database).
+  [--dry-run]`, `magpie store novelkeys [--max-age-days N] [--dry-run]`;
+  `uv run magpie topic <id|url>` (no database).
 
 ## Rules for jobs
 
@@ -129,9 +133,9 @@ per process). `create_supabase(source)` sends them when `source` is given.
   a client of its own sending `bowerbird.<maker_id>`; `pelican sync` sends
   `pelican.cloudflare-images`. These are not the `source` column of the artisan
   rows (`gdoc`, `scraper`), which says which sync owns a row.
-- `magpie promote` sends `magpie.geekhack`, the forum its candidates come from
-  (a vendor store would be `magpie.novelkeys`); `magpie crawl` writes only
-  `ingest` and sends none.
+- `magpie promote` sends `magpie.geekhack`, the forum its candidates come
+  from; `magpie crawl` and `magpie store` write only `ingest` and send none
+  (staff approve store candidates in Keebdex, which records them as `app`).
 
 ## Artisan sync
 
@@ -333,6 +337,55 @@ topic, and staff review the result in Keebdex instead.
 - An empty read of keysets or profiles writes nothing; a failed promotion
   makes `promote` exit 1. Images stay external: `pelican sync` uploads them
   once staff approve.
+
+## Vendor stores
+
+`magpie store <name>` replaces catalog-sync's vendor scraper
+(`keysets/vendor-scraper.js`), which inserted Pending keysets straight into
+the catalog. NovelKeys is the only store so far (`STORES` in `shopify.py`);
+another Shopify store is one more entry.
+
+- Each keycap-set product (`product_type`, `Store.keyset_type`) is an
+  `ingest.threads` row: `source` the store (supabase migration
+  `20261206000000_ingest_vendor_sources` adds it to `threads_source_check`),
+  `external_id` the product id, `url` the product page on the store's
+  current host, `board` null, `author` the store's name, `posted_at` its
+  `published_at`, `raw_body` the product's JSON, `next_fetch_at` null. A run
+  reads the whole `products.json` (paged until an empty page) before writing;
+  a page that fails or is not a product list writes nothing and exits 1.
+  Stored products the store no longer lists get `gone_at` (cleared when they
+  come back), only when the run listed at least half of the stored ones.
+- `content_hash` covers what extraction reads (title, handle, description,
+  images, variant titles, prices and images), not stock or timestamps, so a
+  restock makes no new candidate. A product is written only when new,
+  changed, back, or without a candidate of the current `EXTRACTOR_VERSION`
+  (`store-1`, bump it when `extract_product()` changes); a quiet run writes
+  nothing.
+- Candidates use the geekhack payload shape and are never promoted by
+  magpie (`fetch_waiting` reads Geekhack threads only): staff approve them
+  in the Discovered tab. A product of a keyset Keebdex has (its `url` links
+  to the product on any host the store had, `/collections/.../products/`
+  included, else the same key) gets a matched candidate only when published
+  within `--max-age-days` (90): the store still lists years of sold sets.
+  Products ignored by staff get none.
+- Extraction: up to two leading words naming published profiles by
+  `profile_id` or name, the last winning ("GMK CYL Draco" is `gmk/draco`,
+  "GMK MTNU 1976" `mtnu/1976`), or a spelled-out name (`PROFILE_ALIASES`:
+  "Key Kobo"); the rest is the name, slugged with `url_slugify`. Titles
+  saying artisan, leftover, or child kits are not keysets. Status is
+  Confirmed, the cover the first image, the description the body text. Each
+  variant is a kit with its price: `kit_of` maps its title to a kit
+  category (a specific one before Base), and `name` stays null when the
+  title is only the category ("Novelty"); a variant without an image takes
+  the cover (kits confidence 0.4 when there are several).
+- Images: Shopify serves resized copies (`_3000x`, `_x800`, `_1024x1024`,
+  `?v=`). A product that gets a candidate stores, in the payload and the
+  thread's `images`, each image's original file (`original_image_url`), once
+  `ImageChecker` has seen it load (HEAD, or GET when HEAD is refused, 200
+  with an `image/*` type; retried on 429 and 5xx); one that does not is kept
+  as served and listed in the summary. Other products keep their images as
+  served, unchecked. `pelican sync` copies them to Cloudflare Images once
+  staff approve.
 
 ## Images and backups
 
