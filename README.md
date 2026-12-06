@@ -177,10 +177,10 @@ uv run --env-file .env magpie store novelkeys --dry-run
   adds a keyset candidate for staff to approve in Keebdex's Discovered tab:
   profile and name from the title, one kit per variant with its price, and
   images as their original files (Shopify's `_3000x` and `?v=` dropped) once
-  each is checked to load. Restocks change nothing; a product of a keyset
-  Keebdex has is proposed as an edit only when put on sale in the last 90 days
-  (`--max-age-days`). It replaces catalog-sync's vendor scraper and never
-  writes to the catalog itself. Needs migration
+  each is checked to load. Restocks change nothing. Like catalog-sync's vendor
+  scraper, which it replaces, it skips keysets Keebdex has and products under a
+  profile Keebdex lacks (listed in the summary), and it never writes to the
+  catalog itself. Needs migration
   `20261206000000_ingest_vendor_sources.sql`.
 - `topic` prints one topic as JSON and needs no database.
 - Needs the `ingest` schema (migration `20261119000000_ingest_schema.sql` in

@@ -5,7 +5,9 @@ in Keebdex's Discovered tab.
 Every run reads the whole product list again (one or two requests). A
 product is written only when it is new, changed, back after being gone, or
 lacks a candidate of the current extractor; a run with nothing new writes
-nothing. Candidates are never promoted here: staff approve them in Keebdex.
+nothing. Like catalog-sync's vendor scraper, only keysets Keebdex lacks under
+a profile it has are proposed. Candidates are never promoted here: staff
+approve them in Keebdex.
 """
 
 import argparse
@@ -14,7 +16,7 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import httpx
 from supabase import Client
@@ -137,8 +139,8 @@ class Counters:
     threads_back: int = 0
     candidates: int = 0
     candidates_restored: int = 0
-    # matched to a keyset Keebdex has, and published before --max-age-days
-    matched_old: int = 0
+    # keysets Keebdex has already: no candidate
+    existing: int = 0
     gone: int = 0
     skipped: list[tuple[str, str]] = field(default_factory=list)
     unknown_profiles: dict[str, list[str]] = field(default_factory=dict)
@@ -203,7 +205,6 @@ class StoreRun:
     stored: dict[str, Row]
     made: set[tuple[int, str, str]]
     checker: ImageChecker
-    matched_since: datetime
     dry_run: bool
     counters: Counters = field(default_factory=Counters)
 
@@ -227,6 +228,8 @@ class StoreRun:
         extraction = (
             None if reason else extract_product(product, self.store, self.profiles)
         )
+        if extraction is not None:
+            self.counters.count_profile(extraction, product.get("title") or "")
         wanted = extraction is not None and self._wants_candidate(
             product, stored, digest, extraction
         )
@@ -249,8 +252,6 @@ class StoreRun:
         if not wanted or extraction is None:
             return
 
-        self.counters.count_profile(extraction, product.get("title") or "")
-        match = self.index.match(product["handle"], extraction.key)
         candidate = {
             "thread_id": thread_id,
             "module": MODULE,
@@ -258,7 +259,7 @@ class StoreRun:
             "content_hash": digest,
             "payload": extraction.payload,
             "confidence": extraction.confidence,
-            "match_key": match["profile_keyset_id"] if match else None,
+            "match_key": None,
         }
         if thread_id is None:
             # a dry run of a new product: nothing to read back
@@ -274,17 +275,16 @@ class StoreRun:
     def _wants_candidate(
         self, product: Row, stored: Row | None, digest: str, extraction: Extraction
     ) -> bool:
-        """A product gets a candidate unless staff ignored it, this
-        extraction exists already, or it is a keyset Keebdex has and was put
-        on sale before `matched_since` (old products a store still lists
-        would only fill the queue)."""
+        """A product gets a candidate unless staff ignored it, its profile is
+        not in Keebdex (listed in the summary: a profile staff may add),
+        Keebdex has the keyset already, or this extraction exists already."""
         if stored and stored.get("ignored_at"):
             return False
+        if extraction.profile_id is None:
+            return False
         if self.index.match(product["handle"], extraction.key) is not None:
-            posted = published_at(product)
-            if posted is None or posted < self.matched_since:
-                self.counters.matched_old += 1
-                return False
+            self.counters.existing += 1
+            return False
         if stored is None:
             return True
         return (stored["id"], EXTRACTOR_VERSION, digest) not in self.made
@@ -304,7 +304,6 @@ def store_summary(
     dry_run: bool,
     counters: Counters,
     checker: ImageChecker | None,
-    max_age_days: int,
     error: str | None,
 ) -> str:
     would = "Would add" if dry_run else "Added"
@@ -316,8 +315,7 @@ def store_summary(
         f", listed again after being gone: {counters.threads_back}",
         f"- {would} keyset candidates: {counters.candidates}",
         f"- Keyset candidates waiting again: {counters.candidates_restored}",
-        f"- Keysets Keebdex has, on sale for over {max_age_days} days (no"
-        f" candidate): {counters.matched_old}",
+        f"- Keysets Keebdex has already (no candidate): {counters.existing}",
         f"- {'Would mark' if dry_run else 'Marked'} gone (no longer listed):"
         f" {counters.gone}",
     ]
@@ -333,7 +331,13 @@ def store_summary(
     if error:
         lines.append(f"- **Failed**: {error}")
     if counters.unknown_profiles or counters.no_profile_code:
-        lines += ["", "### Unknown profiles", ""]
+        lines += [
+            "",
+            "### Unknown profiles",
+            "",
+            "Products under a profile Keebdex lacks get no candidate.",
+            "",
+        ]
         by_count = sorted(
             counters.unknown_profiles.items(),
             key=lambda item: (-len(item[1]), item[0]),
@@ -365,9 +369,7 @@ def run_store(args: argparse.Namespace) -> int:
     except (FetchError, ListingError) as failure:
         error = f"listing {store.name}: {failure}"
         log.error("%s; nothing written", error)
-        write_summary(
-            store_summary(store, args.dry_run, counters, None, args.max_age_days, error)
-        )
+        write_summary(store_summary(store, args.dry_run, counters, None, error))
         return 1
     finally:
         fetcher.close()
@@ -389,7 +391,6 @@ def run_store(args: argparse.Namespace) -> int:
         stored=stored,
         made=ingest.fetch_extractions(client, store.source),
         checker=checker,
-        matched_since=now - timedelta(days=args.max_age_days),
         dry_run=args.dry_run,
         counters=counters,
     )
@@ -413,9 +414,7 @@ def run_store(args: argparse.Namespace) -> int:
         ingest.mark_gone(client, gone, now, args.dry_run)
         counters.gone = len(gone)
 
-    summary = store_summary(
-        store, args.dry_run, counters, checker, args.max_age_days, None
-    )
+    summary = store_summary(store, args.dry_run, counters, checker, None)
     log.info("\n%s", summary)
     write_summary(summary)
     return 0

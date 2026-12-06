@@ -2,7 +2,7 @@
 extraction, and what `magpie store` writes."""
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -252,6 +252,18 @@ def test_html_text_keeps_paragraphs():
         ("Hiragana - Alphas", ("alphas", "Hiragana - Alphas")),
         ("40s Ortholinear Base", ("forties", "40s Ortholinear Base")),
         ("Extension", ("extensions", None)),
+        ("Novelty Kit", ("novelties", None)),
+        ("The Novelties", ("novelties", None)),
+        ("Novelties Kit - $45", ("novelties", None)),
+        ("Spacebars Pack", ("spacebars", None)),
+        ("Accent Keys", ("accent", None)),
+        ("Base Kit", ("base", None)),
+        ("Fourties", ("forties", None)),
+        ("Modifiers", ("mods", None)),
+        ("Internationals", ("international", None)),
+        ("Dark Novelties", ("novelties", "Dark Novelties")),
+        ("Glarses Novelties", ("novelties", "Glarses Novelties")),
+        ("Extension Accents", ("extensions", "Extension Accents")),
         ("Battleship", (None, "Battleship")),
     ],
 )
@@ -378,6 +390,9 @@ def test_keysets_match_by_any_store_url_then_by_key():
     assert by_url["profile_keyset_id"] == "gmk/mr.-sleeves-r2"
     assert index.match("gmk-cyl-draco", "gmk/draco")["profile_keyset_id"] == "gmk/draco"
     assert index.match("gmk-cyl-new", "gmk/new") is None
+    # the key as url_slugify makes it now
+    legacy = ProductIndex(NOVELKEYS, [{**keysets[1], "slug": "hi!-viz-r2"}])
+    assert legacy.match("gmk-cyl-hi-viz-r2", "gmk/hi-viz-r2") is not None
 
 
 # What a run writes
@@ -414,7 +429,6 @@ def run(stored=None, made=(), keysets=(), dry_run=False):
         stored=stored or {},
         made=set(made),
         checker=images,
-        matched_since=NOW - timedelta(days=90),
         dry_run=dry_run,
     )
 
@@ -485,38 +499,40 @@ def test_a_new_extractor_proposes_an_unchanged_product_again(monkeypatch):
     assert len(recorder.candidates) == 1
 
 
-def test_an_old_product_of_a_keyset_keebdex_has_gets_no_candidate(monkeypatch):
+@pytest.mark.parametrize(
+    ("slug", "url"),
+    [
+        ("draco", "https://novelkeys.com/products/gmk-cyl-draco"),
+        ("draco", None),
+        # a slug made before url_slugify, with its punctuation
+        ("dra.co", None),
+    ],
+)
+def test_a_keyset_keebdex_has_gets_no_candidate(monkeypatch, slug, url):
     recorder = Recorder(monkeypatch)
-    old = product(published_at="2021-02-01T00:00:00-05:00")
-    keysets = [
-        {
-            "profile_id": "gmk",
-            "slug": "draco",
-            "profile_keyset_id": "gmk/draco",
-            "url": "https://novelkeys.com/products/gmk-cyl-draco",
-        }
-    ]
-    store_run = run(keysets=keysets)
-    store_run.save(old, NOW)
+    item = product(title="GMK CYL Dra.co") if "." in slug else product()
+    keyset = {
+        "profile_id": "gmk",
+        "slug": slug,
+        "profile_keyset_id": f"gmk/{slug}",
+        "url": url,
+    }
+    store_run = run(keysets=[keyset])
+    store_run.save(item, NOW)
     # still stored, with the images as served: nothing was checked
     [thread] = recorder.threads
     assert thread["images"][0].endswith("?v=1795803370")
     assert recorder.candidates == []
-    assert store_run.counters.matched_old == 1
+    assert store_run.counters.existing == 1
 
 
-def test_a_recent_product_of_a_keyset_keebdex_has_is_matched(monkeypatch):
+def test_a_product_under_an_unknown_profile_gets_no_candidate(monkeypatch):
     recorder = Recorder(monkeypatch)
-    keysets = [
-        {
-            "profile_id": "gmk",
-            "slug": "draco",
-            "profile_keyset_id": "gmk/draco",
-            "url": None,
-        }
-    ]
-    run(keysets=keysets).save(product(), NOW)
-    assert recorder.candidates[0]["match_key"] == "gmk/draco"
+    store_run = run()
+    store_run.save(product(title="Cherry Olivia"), NOW)
+    assert len(recorder.threads) == 1
+    assert recorder.candidates == []
+    assert store_run.counters.unknown_profiles == {"Cherry": ["Cherry Olivia"]}
 
 
 def test_an_ignored_product_gets_no_candidate(monkeypatch):
@@ -563,7 +579,7 @@ def test_store_summary_lists_what_did_not_load():
     counters = store.Counters(products=3, keysets=2, candidates=1)
     images = checker(lambda request: httpx.Response(404))
     images.original(f"{CDN}/A.jpg?v=1")
-    summary = store.store_summary(NOVELKEYS, False, counters, images, 90, None)
+    summary = store.store_summary(NOVELKEYS, False, counters, images, None)
     assert "Products listed: 3 (2 keycap sets)" in summary
     assert "Added keyset candidates: 1" in summary
     assert "1 did not load" in summary

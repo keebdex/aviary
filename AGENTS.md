@@ -89,7 +89,7 @@ separate repository).
 - `uv run --env-file .env magpie crawl [--board B] [--max-pages N]
   [--fetch-limit N] [--dry-run]`, `magpie promote [--limit N]
   [--max-age-days N] [--dry-run]`, `magpie reextract [--limit N]
-  [--dry-run]`, `magpie store novelkeys [--max-age-days N] [--dry-run]`;
+  [--dry-run]`, `magpie store novelkeys [--dry-run]`;
   `uv run magpie topic <id|url>` (no database).
 
 ## Rules for jobs
@@ -363,11 +363,14 @@ another Shopify store is one more entry.
   nothing.
 - Candidates use the geekhack payload shape and are never promoted by
   magpie (`fetch_waiting` reads Geekhack threads only): staff approve them
-  in the Discovered tab. A product of a keyset Keebdex has (its `url` links
-  to the product on any host the store had, `/collections/.../products/`
-  included, else the same key) gets a matched candidate only when published
-  within `--max-age-days` (90): the store still lists years of sold sets.
-  Products ignored by staff get none.
+  in the Discovered tab. As in catalog-sync, only keysets Keebdex lacks
+  under a profile it has get one: a product of a keyset Keebdex has (its
+  `url` links to the product on any host the store had,
+  `/collections/.../products/` included, else the same key, also with the
+  stored slug passed through `url_slugify`, since older slugs kept
+  punctuation: `gmk/hi!-viz-r2`) gets none, and neither does a product
+  whose title names no Keebdex profile (the summary lists their codes) or
+  one staff ignored. So `match_key` is always null.
 - Extraction: up to two leading words naming published profiles by
   `profile_id` or name, the last winning ("GMK CYL Draco" is `gmk/draco`,
   "GMK MTNU 1976" `mtnu/1976`), or a spelled-out name (`PROFILE_ALIASES`:
@@ -375,8 +378,11 @@ another Shopify store is one more entry.
   saying artisan, leftover, or child kits are not keysets. Status is
   Confirmed, the cover the first image, the description the body text. Each
   variant is a kit with its price: `kit_of` maps its title to a kit
-  category (a specific one before Base), and `name` stays null when the
-  title is only the category ("Novelty"); a variant without an image takes
+  category (a specific one before Base), and `name` stays null unless the
+  title says more than its category: singular or plural, filler words
+  ("The", "Kit", "Pack", "Keys") and a price around it don't count, so
+  "Novelties Kit - $45" has no name and "Dark Novelties" keeps it; a
+  variant without an image takes
   the cover (kits confidence 0.4 when there are several).
 - Images: Shopify serves resized copies (`_3000x`, `_x800`, `_1024x1024`,
   `?v=`). A product that gets a candidate stores, in the payload and the

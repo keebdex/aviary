@@ -3,7 +3,7 @@
     magpie crawl [--board ic|gb ...] [--max-pages N] [--fetch-limit N] [--dry-run]
     magpie promote [--limit N] [--max-age-days N] [--dry-run]
     magpie reextract [--limit N] [--dry-run]
-    magpie store novelkeys [--max-age-days N] [--dry-run]
+    magpie store novelkeys [--dry-run]
     magpie topic <id|url>
 
 `crawl` is one `ingest.crawl_runs` run: it lists the boards down to the last
@@ -41,7 +41,6 @@ DEFAULT_MAX_PAGES = 5
 DEFAULT_FETCH_LIMIT = 100
 DEFAULT_PROMOTE_LIMIT = 25
 DEFAULT_MAX_AGE_DAYS = 90
-DEFAULT_STORE_MAX_AGE_DAYS = 90
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -104,14 +103,6 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "store", help="read a vendor store's keycap sets into keyset candidates"
     )
     store.add_argument("store", choices=sorted(STORES), help="the store to read")
-    store.add_argument(
-        "--max-age-days",
-        type=int,
-        default=DEFAULT_STORE_MAX_AGE_DAYS,
-        metavar="N",
-        help="propose changes to keysets Keebdex has only for products put on "
-        f"sale in the last N days (default {DEFAULT_STORE_MAX_AGE_DAYS})",
-    )
 
     for command in (crawl, promote, reextract, store):
         command.add_argument(
@@ -127,8 +118,6 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         parser.error("--fetch-limit must be between 1 and 1000")
     if args.command == "reextract" and args.limit is not None and args.limit < 1:
         parser.error("--limit must be at least 1")
-    if args.command == "store" and args.max_age_days < 0:
-        parser.error("--max-age-days must be at least 0")
     if args.command == "crawl" and args.max_pages < 1:
         parser.error("--max-pages must be at least 1")
     return args

@@ -55,22 +55,20 @@ CONFIDENCE = {
 }
 
 # Variant titles to kit categories, first match wins: a specific kit before
-# Base, so "Numpad + ISO" is a numpad and "Hiragana Base" a base. A variant
-# title that is only the category's name ("Novelty", "Spacebar") gives the
-# kit no `name` of its own.
+# Base, so "Numpad + ISO" is a numpad and "Hiragana Base" a base.
 KIT_PATTERNS: tuple[tuple[str, str], ...] = (
     ("numpad", r"num ?pad|numeric"),
     ("novelties", r"novelt(?:y|ies)"),
     ("spacebars", r"space ?bars?"),
     ("alphas", r"alphas?"),
     ("extensions", r"extensions?"),
-    ("international", r"international"),
+    ("international", r"internationals?"),
     ("accent", r"accents?"),
     ("forties", r"40s|fou?rties"),
     ("ergo", r"ergo"),
     ("ortho", r"ortho(?:linear)?"),
     ("mods", r"mods?|modifiers?"),
-    ("arrows", r"arrows"),
+    ("arrows", r"arrows?"),
     ("addons", r"add-?ons?"),
     ("extras", r"extras?"),
     ("relegendables", r"relegendables?"),
@@ -84,20 +82,44 @@ _KIT_RES = tuple(
     (
         kit,
         re.compile(rf"\b(?:{pattern})\b", re.IGNORECASE),
-        re.compile(rf"(?:{pattern})(?:\s+kits?)?", re.IGNORECASE),
+        re.compile(pattern, re.IGNORECASE),
     )
     for kit, pattern in KIT_PATTERNS
 )
+# Words around a category's name that are not a kit's own name: "The
+# Novelties", "Novelty Kit", "Spacebars Pack", "Accent Keys", and a price
+# ("Novelties - $45").
+_LEADING_FILLER_RE = re.compile(r"^(?:the|extra|additional)\s+", re.IGNORECASE)
+_TRAILING_FILLER_RE = re.compile(
+    r"\s+(?:kits?|sets?|packs?|keys|keycaps|caps)$", re.IGNORECASE
+)
+_PRICE_RE = re.compile(r"[\s:\-\u2013\u2014]*\$?\d[\d.,]*$")
+
+
+def _bare_kit_title(title: str) -> str:
+    """A variant title without filler words, a price, and punctuation at
+    the ends."""
+    bare = _PRICE_RE.sub("", title).strip(" -:|()")
+    while True:
+        shorter = _LEADING_FILLER_RE.sub("", bare)
+        shorter = _TRAILING_FILLER_RE.sub("", shorter).strip(" -:|()")
+        if shorter == bare or not shorter:
+            return bare
+        bare = shorter
 
 
 def kit_of(variant_title: str) -> tuple[str | None, str | None]:
     """The kit category (`kit_categories.slug`) and the kit's own name of a
-    variant: ("base", "TKL Base"), ("novelties", None) for "Novelties",
-    (None, "Battleship") for a kit no category names."""
+    variant. A kit has a name of its own only when the title says more than
+    its category, in any number and with filler words or a price around it:
+    ("base", "TKL Base"), ("novelties", "Dark Novelties"), but ("novelties",
+    None) for "Novelty", "The Novelties" or "Novelties Kit - $45"; (None,
+    "Battleship") for a kit no category names."""
     title = " ".join(variant_title.split())
+    bare = _bare_kit_title(title)
     for kit, anywhere, whole in _KIT_RES:
         if anywhere.search(title):
-            return kit, None if whole.fullmatch(title) else title
+            return kit, None if whole.fullmatch(bare) else title
     return None, title or None
 
 
@@ -273,18 +295,23 @@ def payload_images(product: Row) -> list[str]:
 
 class ProductIndex:
     """Keebdex keysets by the store product their `url` links to (any host
-    the store had, `/collections/.../products/<handle>` too), then by key,
-    of every source and review status."""
+    the store had, `/collections/.../products/<handle>` too), then by key, of
+    every source and review status. Keys match as `url_slugify` makes them
+    now too: slugs made before it kept punctuation (`gmk/hi!-viz-r2`)."""
 
     def __init__(self, store: Store, keysets: Sequence[Row]):
         self.keys = KeysetIndex(keysets)
         self.by_handle: dict[str, Row] = {}
+        self.by_slugified: dict[str, Row] = {}
         for keyset in keysets:
             if (handle := store.handle_of(keyset.get("url"))) is not None:
                 self.by_handle.setdefault(handle, keyset)
+            if keyset.get("profile_id") and keyset.get("slug"):
+                slug = url_slugify(keyset["slug"])
+                self.by_slugified.setdefault(f"{keyset['profile_id']}/{slug}", keyset)
 
     def match(self, handle: str, key: str | None) -> Row | None:
         found = self.by_handle.get(handle.lower())
         if found is None and key is not None:
-            found = self.keys.by_key.get(key)
+            found = self.keys.by_key.get(key) or self.by_slugified.get(key)
         return found
