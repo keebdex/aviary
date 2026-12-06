@@ -26,10 +26,20 @@ STATUS = "Confirmed"
 # Keysets.description is free text; a product page can run long.
 MAX_DESCRIPTION_CHARS = 5000
 
-# Products filed as keycap sets that are not one: artisans, bundles of
-# leftover kits from other sets.
+# Products filed as keycap sets that are not one: artisans, leftover kits of
+# other sets, and small packs and gifts ("GMK 2Pack", "Mini Orange Accent
+# Pack", "GMK Advent Calendar"). "pack" may end a word ("2Pack",
+# "snackpack").
 NOT_A_KEYSET_RE = re.compile(
-    r"\bartisans?\b|\bleftovers?\b|\bchild kits?\b", re.IGNORECASE
+    r"\bartisans?\b|\bleftovers?\b|\bchild kits?\b|pack\b|\bcalendar\b"
+    r"|\bsampler\b|\bbundle\b",
+    re.IGNORECASE,
+)
+# Kits sold for another keyset, named after it with what they add at the end
+# ("GMK Centinela Extension Kit", "CYL OG Extensions", "JTK Classic FC R2
+# Extras", "CYL WoB Essentials"): staff add them to that keyset's page.
+ADD_ON_RE = re.compile(
+    r"\b(?:extension kits?|extensions|extras|essentials|add-?ons?)$", re.IGNORECASE
 )
 
 # Profiles a store spells out in more than one word, by `profile_id`.
@@ -161,9 +171,13 @@ def is_keyset_product(product: Row, store: Store) -> bool:
 
 
 def skip_reason(product: Row) -> str | None:
-    """Why a keycap-set product is not a keyset, if it is not."""
-    match = NOT_A_KEYSET_RE.search(product.get("title") or "")
-    return f'title says "{match.group()}"' if match else None
+    """Why a keycap-set product is not a keyset of its own, if it is not."""
+    title = " ".join((product.get("title") or "").split())
+    if match := NOT_A_KEYSET_RE.search(title):
+        return f'not a keyset: title says "{match.group()}"'
+    if match := ADD_ON_RE.search(title):
+        return f'kits for another keyset: title ends with "{match.group()}"'
+    return None
 
 
 def published_at(product: Row) -> datetime | None:

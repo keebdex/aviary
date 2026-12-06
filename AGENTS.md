@@ -375,7 +375,13 @@ another Shopify store is one more entry.
   `profile_id` or name, the last winning ("GMK CYL Draco" is `gmk/draco`,
   "GMK MTNU 1976" `mtnu/1976`), or a spelled-out name (`PROFILE_ALIASES`:
   "Key Kobo"); the rest is the name, slugged with `url_slugify`. Titles
-  saying artisan, leftover, or child kits are not keysets. Status is
+  are checked before anything else (`skip_reason`, listed in the summary):
+  artisans, leftovers, child kits, packs ("2Pack", "Accent Pack"),
+  calendars, samplers, and bundles are not keysets (`NOT_A_KEYSET_RE`),
+  and titles ending with what they add to another keyset (extension kit,
+  extensions, extras, essentials, add-ons: `ADD_ON_RE`) are that keyset's
+  kits, for staff to add to its page. Price can't tell them apart: real
+  single-kit sets sell for $15 to $50 too. Status is
   Confirmed, the cover the first image, the description the body text. Each
   variant is a kit with its price: `kit_of` maps its title to a kit
   category (a specific one before Base), and `name` stays null unless the

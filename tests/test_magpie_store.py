@@ -363,11 +363,41 @@ def test_an_unknown_profile_is_reported_with_its_code():
     assert extraction.missing == ["profile (no Keebdex profile for DSA)"]
 
 
-def test_artisans_and_leftovers_are_not_keysets():
-    assert skip_reason(product(title="CYL Finer Things R2 Artisans"))
-    assert skip_reason(product(title="GMK Leftover Sale"))
-    assert skip_reason(product(title="GMK Child Kits"))
-    assert skip_reason(product()) is None
+@pytest.mark.parametrize(
+    "title",
+    [
+        "CYL Finer Things R2 Artisans",
+        "GMK Leftover Sale",
+        "GMK Child Kits",
+        "GMK 2Pack",
+        "GMK CYL Mini Orange Accent Pack",
+        "GMK Advent Calendar",
+    ],
+)
+def test_products_that_are_not_keysets(title):
+    assert skip_reason(product(title=title)).startswith("not a keyset")
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "GMK Centinela Extension Kit",
+        "CYL OG Extensions",
+        "CYL WoB Extensions",
+        "JTK Classic FC R2 Extras",
+        "CYL WoB Essentials",
+    ],
+)
+def test_kits_for_another_keyset_are_not_keysets(title):
+    assert skip_reason(product(title=title)).startswith("kits for another keyset")
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["GMK CYL Draco", "CYL Extended 2048", "GMK Packrat", "CYL Extras Dolch"],
+)
+def test_keysets_are_not_skipped(title):
+    assert skip_reason(product(title=title)) is None
 
 
 def test_keysets_match_by_any_store_url_then_by_key():
