@@ -1,5 +1,6 @@
-"""Reading Geekhack politely: robots.txt, one request at a time with a delay
-between them, and retries with backoff on 429 and server errors."""
+"""Reading a site politely (Geekhack, vendor stores): its robots.txt, one
+request at a time with a delay between them, and retries with backoff on 429
+and server errors."""
 
 import logging
 import time
@@ -43,6 +44,7 @@ class Fetcher:
         delay: float = REQUEST_DELAY_SECONDS,
         backoff: float = 1.0,
         sleep: Callable[[float], None] = time.sleep,
+        base_url: str = BASE_URL,
     ):
         if client is None:
             client = create_http_client()
@@ -51,6 +53,7 @@ class Fetcher:
         self._delay = delay
         self._backoff = backoff
         self._sleep = sleep
+        self._base_url = base_url
         self._last_request: float | None = None
         self._robots: RobotFileParser | None = None
 
@@ -82,7 +85,7 @@ class Fetcher:
         if self._robots is None:
             robots = RobotFileParser()
             try:
-                text = self._with_retries(f"{BASE_URL}/robots.txt")
+                text = self._with_retries(f"{self._base_url}/robots.txt")
             except _Retryable as error:
                 raise FetchError(
                     f"robots.txt unreachable, not crawling: {error}", error.status
@@ -114,6 +117,6 @@ class Fetcher:
             raise FetchError(
                 f"{url}: HTTP {response.status_code}", response.status_code
             )
-        if response.charset_encoding is None:
+        if response.charset_encoding is None and self._base_url == BASE_URL:
             response.encoding = ENCODING
         return response.text

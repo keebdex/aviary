@@ -3,14 +3,17 @@
     magpie crawl [--board ic|gb ...] [--max-pages N] [--fetch-limit N] [--dry-run]
     magpie promote [--limit N] [--max-age-days N] [--dry-run]
     magpie reextract [--limit N] [--dry-run]
+    magpie store novelkeys [--dry-run]
     magpie topic <id|url>
 
 `crawl` is one `ingest.crawl_runs` run: it lists the boards down to the last
 run's watermark into `ingest.threads`, fetches the first post of due threads,
 and adds what it reads as keyset candidates to `ingest.candidates`. `promote`
 inserts the complete new keyset candidates into Keebdex as Pending keysets
-with their kits (revision source `magpie.geekhack`); the rest wait for staff. `topic`
-prints one topic as JSON, without a database.
+with their kits (revision source `magpie.geekhack`); the rest wait for staff.
+`store` reads the keycap sets a vendor store sells into `ingest.threads` and
+adds their keyset candidates for staff. `topic` prints one topic as JSON,
+without a database.
 """
 
 import argparse
@@ -29,6 +32,8 @@ from aviary.magpie.geekhack import BOARDS, extract_topic_id, topic_url
 from aviary.magpie.parsers import parse_topic
 from aviary.magpie.promote import run_promote
 from aviary.magpie.reextract import run_reextract
+from aviary.magpie.shopify import STORES
+from aviary.magpie.store import run_store
 
 log = logging.getLogger("magpie")
 
@@ -94,7 +99,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="extract at most N threads, oldest first (default: all)",
     )
 
-    for command in (crawl, promote, reextract):
+    store = commands.add_parser(
+        "store", help="read a vendor store's keycap sets into keyset candidates"
+    )
+    store.add_argument("store", choices=sorted(STORES), help="the store to read")
+
+    for command in (crawl, promote, reextract, store):
         command.add_argument(
             "--dry-run",
             action="store_true",
@@ -134,6 +144,7 @@ COMMANDS = {
     "crawl": run_crawl,
     "promote": run_promote,
     "reextract": run_reextract,
+    "store": run_store,
     "topic": run_topic,
 }
 
