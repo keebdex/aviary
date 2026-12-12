@@ -16,6 +16,7 @@ from aviary.magpie.shopify import (
     html_text,
     list_products,
     original_image_url,
+    still_sold,
 )
 from aviary.magpie.store import ImageChecker, StoreRun, gone_rows
 from aviary.magpie.vendor import (
@@ -213,6 +214,21 @@ def test_a_page_that_repeats_products_is_refused():
         list_products(fetcher, NOVELKEYS)
 
 
+def test_a_list_that_shifted_while_read_is_read_again():
+    # a product added between page 1 and page 2 repeats the last of page 1
+    answers = iter(
+        [
+            products_page(1, 2),
+            products_page(2, 3),
+            products_page(9, 1),
+            products_page(2, 3),
+            products_page(),
+        ]
+    )
+    fetcher = product_site(lambda request: next(answers))
+    assert [p["id"] for p in list_products(fetcher, NOVELKEYS)] == [9, 1, 2, 3]
+
+
 def test_a_page_that_is_not_a_product_list_is_refused():
     fetcher, _ = store_site([httpx.Response(200, text="<html>Shop closed</html>")])
     with pytest.raises(ListingError, match="not a product list"):
@@ -255,6 +271,8 @@ def test_html_text_keeps_paragraphs():
         ("Novelty Kit", ("novelties", None)),
         ("The Novelties", ("novelties", None)),
         ("Novelties Kit - $45", ("novelties", None)),
+        ("Novelties $45", ("novelties", None)),
+        ("Spacebars 2", ("spacebars", "Spacebars 2")),
         ("Spacebars Pack", ("spacebars", None)),
         ("Accent Keys", ("accent", None)),
         ("Base Kit", ("base", None)),
@@ -284,6 +302,24 @@ def test_kit_of(variant, kit):
 def test_match_profile(title, profile_id, rest):
     match = match_profile(title, PROFILES)
     assert (match.profile or {}).get("profile_id") == profile_id
+    assert " ".join(match.rest) == rest
+
+
+@pytest.mark.parametrize(
+    ("title", "profile_id", "rest"),
+    [
+        ("Signature Plastics Pastel", "sa", "Pastel"),
+        ("Signature Plastics DSA Foo", "dsa", "Foo"),
+    ],
+)
+def test_a_profile_code_after_an_alias_wins(title, profile_id, rest):
+    profiles = [
+        *PROFILES,
+        {"profile_id": "sa", "name": "SA", "profile": "SA"},
+        {"profile_id": "dsa", "name": "DSA", "profile": "DSA"},
+    ]
+    match = match_profile(title, profiles)
+    assert match.profile["profile_id"] == profile_id
     assert " ".join(match.rest) == rest
 
 
@@ -394,10 +430,20 @@ def test_kits_for_another_keyset_are_not_keysets(title):
 
 @pytest.mark.parametrize(
     "title",
-    ["GMK CYL Draco", "CYL Extended 2048", "GMK Packrat", "CYL Extras Dolch"],
+    [
+        "GMK CYL Draco",
+        "CYL Extended 2048",
+        "GMK Packrat",
+        "CYL Extras Dolch",
+        "GMK Jetpack",
+        "GMK CYL Wolfpack",
+        # the add-on word is the whole name
+        "GMK Essentials",
+        "CYL Extras",
+    ],
 )
 def test_keysets_are_not_skipped(title):
-    assert skip_reason(product(title=title)) is None
+    assert skip_reason(product(title=title), PROFILES) is None
 
 
 def test_keysets_match_by_any_store_url_then_by_key():
@@ -556,6 +602,33 @@ def test_a_keyset_keebdex_has_gets_no_candidate(monkeypatch, slug, url):
     assert store_run.counters.existing == 1
 
 
+def test_a_waiting_candidate_is_matched_once_keebdex_has_the_keyset(monkeypatch):
+    recorder = Recorder(monkeypatch)
+    matched = []
+    monkeypatch.setattr(
+        ingest,
+        "set_match_key",
+        lambda client, candidate_id, key, dry_run: matched.append((candidate_id, key)),
+    )
+    item = product()
+    thread = stored_thread(item)
+    keyset = {"profile_id": "gmk", "slug": "draco", "profile_keyset_id": "gmk/draco"}
+    store_run = run(
+        stored={thread["external_id"]: thread},
+        made={(7, EXTRACTOR_VERSION, content_hash(item))},
+        keysets=[keyset],
+    )
+    store_run.waiting = {7: {"id": 31, "thread_id": 7, "match_key": None}}
+    store_run.save(item, NOW)
+    assert matched == [(31, "gmk/draco")]
+    assert store_run.counters.rematched == 1
+    assert recorder.candidates == []
+    # matched already: nothing to write next run
+    store_run.waiting[7]["match_key"] = "gmk/draco"
+    store_run.save(item, NOW)
+    assert len(matched) == 1
+
+
 def test_a_product_under_an_unknown_profile_gets_no_candidate(monkeypatch):
     recorder = Recorder(monkeypatch)
     store_run = run()
@@ -603,6 +676,45 @@ def test_gone_rows_are_stored_products_no_longer_listed():
         "3": {"id": 3, "external_id": "3", "gone_at": "2026-01-01"},
     }
     assert [r["id"] for r in gone_rows(stored, {"1"})] == [2]
+
+
+def product_site(answer):
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: (
+                httpx.Response(200, text="User-agent: *\n")
+                if request.url.path == "/robots.txt"
+                else answer(request)
+            )
+        )
+    )
+    return Fetcher(
+        client=client, delay=0, sleep=lambda _: None, base_url=NOVELKEYS.base_url
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "sold"),
+    [
+        (httpx.Response(404), False),
+        (httpx.Response(200, json={"product": {"id": 5}}), True),
+        # the handle is another product's now
+        (httpx.Response(200, json={"product": {"id": 6}}), False),
+        # can't tell: not marked gone
+        (httpx.Response(403), True),
+    ],
+)
+def test_still_sold(answer, sold):
+    requested = []
+
+    def handler(request):
+        requested.append(request.url.path)
+        return answer
+
+    fetcher = product_site(handler)
+    url = "https://novelkeys.com/collections/gmk/products/gmk-foo"
+    assert still_sold(fetcher, NOVELKEYS, url, "5") is sold
+    assert requested == ["/products/gmk-foo.json"]
 
 
 def test_store_summary_lists_what_did_not_load():

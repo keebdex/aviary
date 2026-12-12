@@ -35,6 +35,7 @@ from aviary.magpie.shopify import (
     image_src,
     list_products,
     original_image_url,
+    still_sold,
 )
 from aviary.magpie.summary import MAX_LISTED
 from aviary.magpie.vendor import (
@@ -141,6 +142,8 @@ class Counters:
     candidates_restored: int = 0
     # keysets Keebdex has already: no candidate
     existing: int = 0
+    # waiting candidates pointed at the keyset Keebdex has now
+    rematched: int = 0
     gone: int = 0
     skipped: list[tuple[str, str]] = field(default_factory=list)
     unknown_profiles: dict[str, list[str]] = field(default_factory=dict)
@@ -207,6 +210,8 @@ class StoreRun:
     checker: ImageChecker
     dry_run: bool
     counters: Counters = field(default_factory=Counters)
+    # the waiting candidate of each stored product, by thread id
+    waiting: dict[int, Row] = field(default_factory=dict)
 
     def save(self, product: Row, now: datetime) -> None:
         """Store a keycap-set product and add its candidate when needed."""
@@ -222,7 +227,7 @@ class StoreRun:
         if back:
             self.counters.threads_back += 1
 
-        reason = skip_reason(product)
+        reason = skip_reason(product, self.profiles)
         if reason:
             self.counters.skipped.append((product.get("title") or "", reason))
         extraction = (
@@ -277,17 +282,29 @@ class StoreRun:
     ) -> bool:
         """A product gets a candidate unless staff ignored it, its profile is
         not in Keebdex (listed in the summary: a profile staff may add),
-        Keebdex has the keyset already, or this extraction exists already."""
+        Keebdex has the keyset already, or this extraction exists already.
+        When Keebdex got the keyset after the product's candidate was added
+        (Geekhack `promote`, staff), that waiting candidate gets its
+        match_key, so approving it edits the keyset instead of adding it
+        again."""
         if stored and stored.get("ignored_at"):
             return False
         if extraction.profile_id is None:
             return False
-        if self.index.match(product["handle"], extraction.key) is not None:
+        if (found := self.index.match(product["handle"], extraction.key)) is not None:
             self.counters.existing += 1
+            self._rematch(stored, found["profile_keyset_id"])
             return False
         if stored is None:
             return True
         return (stored["id"], EXTRACTOR_VERSION, digest) not in self.made
+
+    def _rematch(self, stored: Row | None, key: str) -> None:
+        waiting = self.waiting.get(stored["id"]) if stored else None
+        if waiting is None or waiting.get("match_key") == key:
+            return
+        ingest.set_match_key(self.client, waiting["id"], key, self.dry_run)
+        self.counters.rematched += 1
 
 
 def gone_rows(stored: dict[str, Row], listed: set[str]) -> list[Row]:
@@ -316,6 +333,8 @@ def store_summary(
         f"- {would} keyset candidates: {counters.candidates}",
         f"- Keyset candidates waiting again: {counters.candidates_restored}",
         f"- Keysets Keebdex has already (no candidate): {counters.existing}",
+        f"- {'Would match' if dry_run else 'Matched'} waiting candidates to the"
+        f" keyset Keebdex has now: {counters.rematched}",
         f"- {'Would mark' if dry_run else 'Marked'} gone (no longer listed):"
         f" {counters.gone}",
     ]
@@ -365,19 +384,34 @@ def run_store(args: argparse.Namespace) -> int:
     counters = Counters()
     fetcher = Fetcher(base_url=store.base_url)
     try:
+        return _run(args, store, client, profiles, keysets, fetcher, counters)
+    finally:
+        fetcher.close()
+
+
+def _run(
+    args: argparse.Namespace,
+    store: Store,
+    client: Client,
+    profiles: list[Row],
+    keysets: list[Row],
+    fetcher: Fetcher,
+    counters: Counters,
+) -> int:
+    try:
         products = list_products(fetcher, store)
     except (FetchError, ListingError) as failure:
         error = f"listing {store.name}: {failure}"
         log.error("%s; nothing written", error)
         write_summary(store_summary(store, args.dry_run, counters, None, error))
         return 1
-    finally:
-        fetcher.close()
     keyset_products = [p for p in products if is_keyset_product(p, store)]
     counters.products = len(products)
     counters.keysets = len(keyset_products)
     if not keyset_products:
-        log.error("%s lists no keycap sets; nothing written", store.name)
+        error = f"{store.name} lists no keycap sets ({store.keyset_type!r})"
+        log.error("%s; nothing written", error)
+        write_summary(store_summary(store, args.dry_run, counters, None, error))
         return 1
 
     stored = ingest.fetch_store_threads(client, store.source)
@@ -393,6 +427,7 @@ def run_store(args: argparse.Namespace) -> int:
         checker=checker,
         dry_run=args.dry_run,
         counters=counters,
+        waiting=ingest.fetch_store_waiting(client, store.source),
     )
     try:
         for product in keyset_products:
@@ -411,6 +446,12 @@ def run_store(args: argparse.Namespace) -> int:
             len(gone),
         )
     elif gone:
+        # a product offset paging dropped is still sold: confirm each one
+        gone = [
+            row
+            for row in gone
+            if not still_sold(fetcher, store, row.get("url"), row["external_id"])
+        ]
         ingest.mark_gone(client, gone, now, args.dry_run)
         counters.gone = len(gone)
 

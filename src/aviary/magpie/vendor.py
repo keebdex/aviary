@@ -28,21 +28,25 @@ MAX_DESCRIPTION_CHARS = 5000
 
 # Products filed as keycap sets that are not one: artisans, leftover kits of
 # other sets, and small packs and gifts ("GMK 2Pack", "Mini Orange Accent
-# Pack", "GMK Advent Calendar"). "pack" may end a word ("2Pack",
-# "snackpack").
+# Pack", "GMK Advent Calendar"). "Pack" is a word of its own or follows a
+# count ("2Pack"), so names that end in it ("GMK Jetpack", "Wolfpack") stay
+# keysets.
 NOT_A_KEYSET_RE = re.compile(
-    r"\bartisans?\b|\bleftovers?\b|\bchild kits?\b|pack\b|\bcalendar\b"
-    r"|\bsampler\b|\bbundle\b",
+    r"\bartisans?\b|\bleftovers?\b|\bchild kits?\b|(?:\b|\d)packs?\b"
+    r"|\bcalendar\b|\bsampler\b|\bbundle\b",
     re.IGNORECASE,
 )
 # Kits sold for another keyset, named after it with what they add at the end
 # ("GMK Centinela Extension Kit", "CYL OG Extensions", "JTK Classic FC R2
-# Extras", "CYL WoB Essentials"): staff add them to that keyset's page.
+# Extras", "CYL WoB Essentials"): staff add them to that keyset's page. A
+# title whose name is only that word ("GMK Essentials") is a keyset of that
+# name (`skip_reason`).
 ADD_ON_RE = re.compile(
     r"\b(?:extension kits?|extensions|extras|essentials|add-?ons?)$", re.IGNORECASE
 )
 
-# Profiles a store spells out in more than one word, by `profile_id`.
+# Profiles a store spells out in more than one word, by `profile_id`. A
+# profile code right after one wins ("Signature Plastics DSA Foo" is DSA's).
 PROFILE_ALIASES = {"key kobo": "keykobo", "signature plastics": "sa"}
 # A product title rarely says "keycaps", but when it does it is not the name.
 _KEYCAPS_TAIL_RE = re.compile(r"\s+key ?caps?(?:\s+set)?$", re.IGNORECASE)
@@ -98,12 +102,13 @@ _KIT_RES = tuple(
 )
 # Words around a category's name that are not a kit's own name: "The
 # Novelties", "Novelty Kit", "Spacebars Pack", "Accent Keys", and a price
-# ("Novelties - $45").
+# ("Novelties - $45"). A price follows a dash or colon, or carries a "$": a
+# bare number ends the kit's own name ("Spacebars 2").
 _LEADING_FILLER_RE = re.compile(r"^(?:the|extra|additional)\s+", re.IGNORECASE)
 _TRAILING_FILLER_RE = re.compile(
     r"\s+(?:kits?|sets?|packs?|keys|keycaps|caps)$", re.IGNORECASE
 )
-_PRICE_RE = re.compile(r"[\s:\-\u2013\u2014]*\$?\d[\d.,]*$")
+_PRICE_RE = re.compile(r"\s*(?:[:\-\u2013\u2014]\s*\$?|\$)\s*\d[\d.,]*$")
 
 
 def _bare_kit_title(title: str) -> str:
@@ -147,14 +152,18 @@ def match_profile(title: str, profiles: Sequence[Row]) -> ProfileMatch:
     naming it. Up to two leading words, each a profile's `profile_id` or
     name, the last one winning: "GMK CYL Draco" is GMK's (its name is CYL),
     "GMK MTNU 1976" MTNU's. A store's spelled-out name ("Key Kobo") is
-    looked up by `PROFILE_ALIASES`."""
+    looked up by `PROFILE_ALIASES`, unless a profile code follows it
+    ("Signature Plastics DSA Foo" is DSA's)."""
     words = title.split()
     lowered = [w.lower() for w in words]
     for alias, profile_id in PROFILE_ALIASES.items():
         size = len(alias.split())
         if lowered[:size] == alias.split():
+            rest = words[size:]
+            if rest and (code := find_profile(rest[0], profiles)):
+                return ProfileMatch(code, words[: size + 1], rest[1:])
             found = next((p for p in profiles if p["profile_id"] == profile_id), None)
-            return ProfileMatch(found, words[:size], words[size:])
+            return ProfileMatch(found, words[:size], rest)
     profile = None
     codes: list[str] = []
     rest = words
@@ -170,13 +179,17 @@ def is_keyset_product(product: Row, store: Store) -> bool:
     return (product.get("product_type") or "").strip() == store.keyset_type
 
 
-def skip_reason(product: Row) -> str | None:
-    """Why a keycap-set product is not a keyset of its own, if it is not."""
+def skip_reason(product: Row, profiles: Sequence[Row] = ()) -> str | None:
+    """Why a keycap-set product is not a keyset of its own, if it is not.
+    A title ending with an add-on word is a keyset when, after the profile
+    (`profiles`), that word is all its name says ("GMK Essentials")."""
     title = " ".join((product.get("title") or "").split())
     if match := NOT_A_KEYSET_RE.search(title):
         return f'not a keyset: title says "{match.group()}"'
     if match := ADD_ON_RE.search(title):
-        return f'kits for another keyset: title ends with "{match.group()}"'
+        name = " ".join(match_profile(title, profiles).rest)
+        if name.lower() != match.group().lower():
+            return f'kits for another keyset: title ends with "{match.group()}"'
     return None
 
 

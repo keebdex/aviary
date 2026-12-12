@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
@@ -10,7 +11,9 @@ from urllib.parse import urlsplit, urlunsplit
 from bs4 import BeautifulSoup
 
 from aviary.common.db import Row
-from aviary.magpie.fetch import Fetcher
+from aviary.magpie.fetch import Fetcher, FetchError
+
+log = logging.getLogger(__name__)
 
 # products.json returns at most this many products per page.
 PAGE_LIMIT = 250
@@ -71,10 +74,32 @@ def products_url(store: Store, page: int) -> str:
     return f"{store.base_url}/products.json?limit={PAGE_LIMIT}&page={page}"
 
 
+# products.json pages by offset in no stable order: a product the store adds
+# while magpie reads shifts the next page, which then repeats a product. The
+# list is read again from page 1 this many times before the run fails.
+LISTING_ATTEMPTS = 2
+
+
 def list_products(fetcher: Fetcher, store: Store) -> list[Row]:
     """Every product the store lists, page by page until an empty page.
-    Raises ListingError on a page that is not a product list, and FetchError
-    when a page can't be read: a partial list must not mark products gone."""
+    Raises ListingError on a page that is not a product list or on a list
+    that repeats a product every time it is read, and FetchError when a page
+    can't be read: a partial list must not mark products gone."""
+    for attempt in range(1, LISTING_ATTEMPTS + 1):
+        try:
+            return _list_once(fetcher, store)
+        except _Repeated as error:
+            if attempt == LISTING_ATTEMPTS:
+                raise ListingError(str(error)) from error
+            log.warning("%s; reading the list again", error)
+    raise AssertionError("unreachable")
+
+
+class _Repeated(Exception):
+    """A page repeats a product of an earlier page."""
+
+
+def _list_once(fetcher: Fetcher, store: Store) -> list[Row]:
     products: list[Row] = []
     seen: set[int] = set()
     for page in range(1, MAX_PAGES + 1):
@@ -89,10 +114,38 @@ def list_products(fetcher: Fetcher, store: Store) -> list[Row]:
             return products
         for product in batch:
             if product["id"] in seen:
-                raise ListingError(f"page {page} repeats product {product['id']}")
+                raise _Repeated(f"page {page} repeats product {product['id']}")
             seen.add(product["id"])
             products.append(product)
     raise ListingError(f"still listing products after {MAX_PAGES} pages")
+
+
+def still_sold(
+    fetcher: Fetcher, store: Store, url: str | None, product_id: str
+) -> bool:
+    """Whether a product missing from the list still has its page
+    (`/products/<handle>.json` answering with the same product id): offset
+    paging can drop a product the store did not remove. A product page
+    that is gone (404) or now another product's is not sold; one that
+    can't be checked counts as sold, so it is not marked gone."""
+    handle = store.handle_of(url)
+    if handle is None:
+        return False
+    try:
+        text = fetcher.get(f"{store.base_url}/products/{handle}.json")
+    except FetchError as error:
+        if error.status == 404:
+            return False
+        log.warning("Product %s: %s; not marking it gone", product_id, error)
+        return True
+    try:
+        found = json.loads(text)["product"]["id"]
+    except (ValueError, KeyError, TypeError):
+        log.warning(
+            "Product %s: page is not a product; not marking it gone", product_id
+        )
+        return True
+    return str(found) == product_id
 
 
 # Shopify's resized copies: `_3000x`, `_x800`, `_1024x1024`, then optionally

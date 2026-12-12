@@ -65,7 +65,9 @@ jobs:
 
       # Manual only, never on schedule: an IC and its GB are two candidates
       # (duplicate keysets), and covers and kits are not reliable enough for
-      # the review queue until Keebdex has a Discovered tab.
+      # the review queue until Keebdex has a Discovered tab. It reads only
+      # waiting candidates, so it runs even when a step before it failed (a
+      # store list that can't be read); the job still fails.
       - name: Propose complete keysets to Keebdex
-        if: github.event_name == 'workflow_dispatch' && (inputs.steps == 'promote' || inputs.steps == 'all')
+        if: "!cancelled() && github.event_name == 'workflow_dispatch' && (inputs.steps == 'promote' || inputs.steps == 'all')"
         run: uv run magpie promote $DRY_RUN

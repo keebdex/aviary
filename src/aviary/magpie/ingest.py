@@ -277,7 +277,7 @@ def fetch_store_threads(client: Client, source: str) -> dict[str, Row]:
     rows = fetch_all(
         schema(client),
         THREADS,
-        "id,external_id,content_hash,gone_at,ignored_at",
+        "id,external_id,url,content_hash,gone_at,ignored_at",
         lambda query: query.eq("source", source),
     )
     return {row["external_id"]: row for row in rows}
@@ -297,6 +297,32 @@ def fetch_extractions(client: Client, source: str) -> set[tuple[int, str, str]]:
         (row["thread_id"], row["extractor_version"], row["content_hash"])
         for row in rows
     }
+
+
+def fetch_store_waiting(client: Client, source: str) -> dict[int, Row]:
+    """The waiting keyset candidate of each of a store's products, by thread
+    id (`candidates_one_new_idx` keeps one per thread and module)."""
+    rows = fetch_all(
+        schema(client),
+        CANDIDATES,
+        "id,thread_id,match_key,thread:threads!inner(source)",
+        lambda query: (
+            query.eq("state", "new").eq("module", MODULE).eq("thread.source", source)
+        ),
+    )
+    return {row["thread_id"]: row for row in rows}
+
+
+def set_match_key(client: Client, candidate_id: int, key: str, dry_run: bool) -> None:
+    """Point a waiting candidate at the keyset Keebdex has now, so staff
+    review it as an edit of that page; a candidate triaged meanwhile is left
+    alone."""
+    if dry_run:
+        log.info("[DRY RUN] Would match candidate %d to %s", candidate_id, key)
+        return
+    schema(client).table(CANDIDATES).update({"match_key": key}).eq(
+        "id", candidate_id
+    ).eq("state", "new").execute()
 
 
 def upsert_thread(client: Client, row: Row, dry_run: bool) -> int | None:

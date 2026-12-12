@@ -353,8 +353,13 @@ another Shopify store is one more entry.
   `published_at`, `raw_body` the product's JSON, `next_fetch_at` null. A run
   reads the whole `products.json` (paged until an empty page) before writing;
   a page that fails or is not a product list writes nothing and exits 1.
-  Stored products the store no longer lists get `gone_at` (cleared when they
-  come back), only when the run listed at least half of the stored ones.
+  `products.json` pages by offset, so a product added mid-run makes a page
+  repeat one: the list is read again from page 1 once (`LISTING_ATTEMPTS`),
+  then the run fails. Stored products the store no longer lists get
+  `gone_at` (cleared when they come back), only when the run listed at least
+  half of the stored ones, and only once `still_sold` finds their
+  `/products/<handle>.json` gone (404) or another product's: a product
+  paging skipped, or one that can't be checked, is not marked gone.
 - `content_hash` covers what extraction reads (title, handle, description,
   images, variant titles, prices and images), not stock or timestamps, so a
   restock makes no new candidate. A product is written only when new,
@@ -370,24 +375,32 @@ another Shopify store is one more entry.
   stored slug passed through `url_slugify`, since older slugs kept
   punctuation: `gmk/hi!-viz-r2`) gets none, and neither does a product
   whose title names no Keebdex profile (the summary lists their codes) or
-  one staff ignored. So `match_key` is always null.
+  one staff ignored. New candidates' `match_key` is null; a waiting one
+  whose keyset Keebdex gets later (Geekhack `promote`, staff) gets that
+  keyset's `match_key` (`set_match_key`, while still `new`), as `promote`
+  rematches Geekhack candidates, so approving it edits the keyset instead
+  of adding it again.
 - Extraction: up to two leading words naming published profiles by
   `profile_id` or name, the last winning ("GMK CYL Draco" is `gmk/draco`,
   "GMK MTNU 1976" `mtnu/1976`), or a spelled-out name (`PROFILE_ALIASES`:
-  "Key Kobo"); the rest is the name, slugged with `url_slugify`. Titles
+  "Key Kobo"), unless a profile code follows it ("Signature Plastics DSA
+  Foo" is `dsa/foo`); the rest is the name, slugged with `url_slugify`. Titles
   are checked before anything else (`skip_reason`, listed in the summary):
-  artisans, leftovers, child kits, packs ("2Pack", "Accent Pack"),
-  calendars, samplers, and bundles are not keysets (`NOT_A_KEYSET_RE`),
-  and titles ending with what they add to another keyset (extension kit,
-  extensions, extras, essentials, add-ons: `ADD_ON_RE`) are that keyset's
-  kits, for staff to add to its page. Price can't tell them apart: real
+  artisans, leftovers, child kits, packs ("2Pack", "Accent Pack", but not
+  a name ending in "pack": "GMK Jetpack"), calendars, samplers, and bundles
+  are not keysets (`NOT_A_KEYSET_RE`), and titles ending with what they add
+  to another keyset (extension kit, extensions, extras, essentials,
+  add-ons: `ADD_ON_RE`) are that keyset's kits, for staff to add to its
+  page, unless that word is the whole name after the profile ("GMK
+  Essentials"). Price can't tell them apart: real
   single-kit sets sell for $15 to $50 too. Status is
   Confirmed, the cover the first image, the description the body text. Each
   variant is a kit with its price: `kit_of` maps its title to a kit
   category (a specific one before Base), and `name` stays null unless the
   title says more than its category: singular or plural, filler words
   ("The", "Kit", "Pack", "Keys") and a price around it don't count, so
-  "Novelties Kit - $45" has no name and "Dark Novelties" keeps it; a
+  "Novelties Kit - $45" has no name and "Dark Novelties" keeps it (a price
+  follows a dash or colon or carries `$`: "Spacebars 2" keeps its name); a
   variant without an image takes
   the cover (kits confidence 0.4 when there are several).
 - Images: Shopify serves resized copies (`_3000x`, `_x800`, `_1024x1024`,
