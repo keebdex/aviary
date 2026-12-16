@@ -4,15 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       steps:
-        description: What to run (all = crawl, then promote)
+        description: What to run (all = crawl, novelkeys, then promote)
         type: choice
-        options: [crawl, promote, all, reextract]
+        options: [crawl, novelkeys, promote, all, reextract]
         default: crawl
       dry-run:
         description: Log every write without making it
         type: boolean
         default: true
-  # Off until supabase migration 20261119000000_ingest_schema is applied, a
+  # Off until supabase migrations 20261119000000_ingest_schema and
+  # 20261206000000_ingest_vendor_sources (store products) are applied, a
   # dry run has been checked, and the time and limits are decided. Scheduled
   # runs write.
   # To turn it on:
@@ -49,6 +50,13 @@ jobs:
         if: github.event_name == 'schedule' || inputs.steps == 'crawl' || inputs.steps == 'all'
         run: uv run magpie crawl $DRY_RUN
 
+      # Read the keycap sets NovelKeys sells (its products.json) into keyset
+      # candidates for staff; products are never promoted by magpie. A list
+      # that can't be read writes nothing and fails the job.
+      - name: Read NovelKeys
+        if: github.event_name == 'schedule' || inputs.steps == 'novelkeys' || inputs.steps == 'all'
+        run: uv run magpie store novelkeys $DRY_RUN
+
       # Extract every stored first post again (after EXTRACTOR_VERSION is
       # bumped), without requests to Geekhack. Manual only.
       - name: Extract stored threads again
@@ -57,7 +65,9 @@ jobs:
 
       # Manual only, never on schedule: an IC and its GB are two candidates
       # (duplicate keysets), and covers and kits are not reliable enough for
-      # the review queue until Keebdex has a Discovered tab.
+      # the review queue until Keebdex has a Discovered tab. It reads only
+      # waiting candidates, so it runs even when a step before it failed (a
+      # store list that can't be read); the job still fails.
       - name: Propose complete keysets to Keebdex
-        if: github.event_name == 'workflow_dispatch' && (inputs.steps == 'promote' || inputs.steps == 'all')
+        if: "!cancelled() && github.event_name == 'workflow_dispatch' && (inputs.steps == 'promote' || inputs.steps == 'all')"
         run: uv run magpie promote $DRY_RUN
